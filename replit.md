@@ -4,6 +4,10 @@
 
 pnpm workspace monorepo using TypeScript. Each package manages its own dependencies.
 
+## User Preferences
+
+- **Communication language**: Brazilian Portuguese (PT-BR). Always reply to the user in PT-BR.
+
 ## Stack
 
 - **Monorepo tool**: pnpm workspaces

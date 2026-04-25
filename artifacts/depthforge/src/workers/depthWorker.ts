@@ -9,10 +9,14 @@ self.onmessage = async (e: MessageEvent) => {
   const { imageData, width, height } = e.data;
   try {
     if (!estimator) {
-      (self as any).postMessage({ type: "progress", msg: "Baixando modelo de IA (só na 1ª vez, ~25MB)...", pct: 5 });
-      estimator = await pipeline("depth-estimation", "Xenova/depth-anything-small-hf", { device: "wasm" });
+      (self as any).postMessage({ type: "progress", msg: "Baixando modelo Depth-Anything V2 (só na 1ª vez, ~50MB)...", pct: 5 });
+      estimator = await pipeline(
+        "depth-estimation",
+        "onnx-community/depth-anything-v2-small",
+        { device: "wasm" }
+      );
     }
-    (self as any).postMessage({ type: "progress", msg: "Analisando profundidade da imagem...", pct: 30 });
+    (self as any).postMessage({ type: "progress", msg: "Analisando profundidade da imagem (modelo V2)...", pct: 30 });
 
     const imgData = new ImageData(new Uint8ClampedArray(imageData), width, height);
     const canvas = new OffscreenCanvas(width, height);

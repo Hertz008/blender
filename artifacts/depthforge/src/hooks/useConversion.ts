@@ -122,6 +122,13 @@ export function useConversion() {
         console.warn("Web Worker não suportado. A conversão pode ser lenta.");
       }
 
+      // Guardamos uma cópia do canal alfa antes de transferir o buffer pro
+      // worker, senão o ArrayBuffer fica destacado e não conseguimos mais
+      // ler os pixels para mascarar o mesh.
+      const alfaCopia = new Uint8ClampedArray(imageData.data);
+      const alfaWidth = imageData.width;
+      const alfaHeight = imageData.height;
+
       const depthResult = await new Promise<{
         depthData: Float32Array;
         depthWidth: number;
@@ -160,7 +167,8 @@ export function useConversion() {
         texturaBitmap,
         depthResult.depthData,
         depthResult.depthWidth,
-        depthResult.depthHeight
+        depthResult.depthHeight,
+        { data: alfaCopia, width: alfaWidth, height: alfaHeight }
       );
 
       setProgresso({ msg: "Aplicando texturas e iluminação...", pct: 90, etapa: 4 });

@@ -1,16 +1,14 @@
 import * as THREE from "three";
 
-export const INTENSIDADE_PADRAO = 1.2;
-const ALFA_LIMITE = 32; // 0-255: pixels com alfa abaixo são considerados fundo
-const FATOR_COSTAS = 0.45; // profundidade das costas em relação à frente
-const RESOLUCAO_MESH = 220;
+export const INTENSIDADE_PADRAO = 1.0;
+const ALFA_LIMITE = 32;
+const ALFA_TRANSICAO = 160;
+const BASE_VOLUME = 0.45;
+const FATOR_COSTAS = 0.55;
+const RESOLUCAO_MESH = 260;
 const PERCENTIL_BAIXO = 0.02;
 const PERCENTIL_ALTO = 0.98;
 
-/**
- * Reamostra a máscara de alfa para o tamanho do mapa de profundidade,
- * usando o canal A (índice 3) do RGBA original.
- */
 function reamostrarAlpha(
   alphaSource: { data: Uint8ClampedArray; width: number; height: number },
   destWidth: number,
@@ -28,7 +26,6 @@ function reamostrarAlpha(
   return out;
 }
 
-/** Suavização box-blur 3x3 só nos pixels do objeto. */
 function suavizarMapaDepth(
   depth: Float32Array,
   alpha: Uint8Array,
@@ -63,7 +60,6 @@ function suavizarMapaDepth(
   return out;
 }
 
-/** Calcula percentis baixo e alto do mapa de profundidade no foreground. */
 function calcularPercentis(
   depth: Float32Array,
   alpha: Uint8Array
@@ -96,23 +92,30 @@ function calcularPercentis(
   let binHi = BINS - 1;
   for (let i = 0; i < BINS; i++) {
     cum += hist[i];
-    if (cum >= targetLo) {
-      binLo = i;
-      break;
-    }
+    if (cum >= targetLo) { binLo = i; break; }
   }
   cum = 0;
   for (let i = 0; i < BINS; i++) {
     cum += hist[i];
-    if (cum >= targetHi) {
-      binHi = i;
-      break;
-    }
+    if (cum >= targetHi) { binHi = i; break; }
   }
   return {
     lo: minV + (binLo / BINS) * range,
     hi: minV + ((binHi + 1) / BINS) * range,
   };
+}
+
+/**
+ * Fator de "ocupação" do vértice: 0 fora do objeto, 1 dentro, com
+ * transição suave nas bordas. Isso garante que a frente e as costas
+ * convergem em Z=0 nos contornos, criando um objeto sólido FECHADO
+ * — sem casca fantasma sobrando.
+ */
+function fatorAlpha(alpha: number): number {
+  if (alpha <= ALFA_LIMITE) return 0;
+  if (alpha >= ALFA_TRANSICAO) return 1;
+  const t = (alpha - ALFA_LIMITE) / (ALFA_TRANSICAO - ALFA_LIMITE);
+  return t * t * (3 - 2 * t); // smoothstep
 }
 
 export function construirMesh3D(
@@ -123,13 +126,12 @@ export function construirMesh3D(
   alphaSource: { data: Uint8ClampedArray; width: number; height: number },
   intensidadeInicial: number = INTENSIDADE_PADRAO
 ): THREE.Mesh {
-  // ─── 1) Pré-processamento do mapa de profundidade ──────────────────
+  // ─── Pré-processamento do mapa de profundidade ──────────────────
   const alphaDepth = reamostrarAlpha(alphaSource, depthWidth, depthHeight);
   const depthSuave = suavizarMapaDepth(depthData, alphaDepth, depthWidth, depthHeight);
   const { lo, hi } = calcularPercentis(depthSuave, alphaDepth);
   const range = hi - lo || 1;
 
-  // Mapa normalizado [0,1] já com clipping de outliers — aumenta muito o contraste.
   const depthNorm = new Float32Array(depthSuave.length);
   for (let i = 0; i < depthSuave.length; i++) {
     if (alphaDepth[i] <= ALFA_LIMITE) {
@@ -139,7 +141,7 @@ export function construirMesh3D(
     }
   }
 
-  // ─── 2) Construção da geometria com VOLUME (frente + costas) ───────
+  // ─── Geometria com volume fechado ────────────────────────────────
   const segs = RESOLUCAO_MESH;
   const verticesPorFace = (segs + 1) * (segs + 1);
   const totalVertices = verticesPorFace * 2;
@@ -147,6 +149,7 @@ export function construirMesh3D(
   const positions = new Float32Array(totalVertices * 3);
   const uvs = new Float32Array(totalVertices * 2);
   const profundidadesPorVertice = new Float32Array(verticesPorFace);
+  const fatoresPorVertice = new Float32Array(verticesPorFace);
   const alfaPorVertice = new Uint8Array(verticesPorFace);
 
   for (let py = 0; py <= segs; py++) {
@@ -157,26 +160,27 @@ export function construirMesh3D(
       const x = (u - 0.5) * 3;
       const y = (v - 0.5) * 3;
 
-      // Amostra profundidade e alfa
       const dx = Math.min(depthWidth - 1, Math.floor(u * (depthWidth - 1)));
       const dy = Math.min(depthHeight - 1, Math.floor((1 - v) * (depthHeight - 1)));
       const di = dy * depthWidth + dx;
       const z01 = depthNorm[di];
       const a = alphaDepth[di];
+      const f = fatorAlpha(a);
 
       profundidadesPorVertice[i] = z01;
+      fatoresPorVertice[i] = f;
       alfaPorVertice[i] = a;
 
-      const z = a > ALFA_LIMITE ? z01 * intensidadeInicial : 0;
+      const z = f * (BASE_VOLUME + z01 * intensidadeInicial);
 
-      // Vértice da FRENTE (Z positivo)
+      // FRENTE
       positions[i * 3 + 0] = x;
       positions[i * 3 + 1] = y;
       positions[i * 3 + 2] = z;
       uvs[i * 2 + 0] = u;
       uvs[i * 2 + 1] = v;
 
-      // Vértice das COSTAS (Z negativo, mais raso)
+      // COSTAS (espelhada e mais rasa)
       const j = verticesPorFace + i;
       positions[j * 3 + 0] = x;
       positions[j * 3 + 1] = y;
@@ -186,22 +190,25 @@ export function construirMesh3D(
     }
   }
 
-  // Índices: triângulos da frente (CCW) + triângulos das costas (CW invertido)
+  // ─── Índices ─────────────────────────────────────────────────────
+  // Mantém todos os quads cuja área tem QUALQUER pixel opaco — isso
+  // inclui as paredes naturais que se formam na transição alfa.
   const indices: number[] = [];
-  const isOpaco = (idx: number) => alfaPorVertice[idx] > ALFA_LIMITE;
-
   for (let py = 0; py < segs; py++) {
     for (let px = 0; px < segs; px++) {
       const a = py * (segs + 1) + px;
       const b = a + 1;
       const c = a + (segs + 1);
       const d = c + 1;
-      // Só desenha o quad se pelo menos um vértice for opaco — evita
-      // render desnecessário do background totalmente transparente.
-      if (!(isOpaco(a) || isOpaco(b) || isOpaco(c) || isOpaco(d))) continue;
-      // Frente
+      const algumOpaco =
+        alfaPorVertice[a] > ALFA_LIMITE ||
+        alfaPorVertice[b] > ALFA_LIMITE ||
+        alfaPorVertice[c] > ALFA_LIMITE ||
+        alfaPorVertice[d] > ALFA_LIMITE;
+      if (!algumOpaco) continue;
+      // Frente — winding CCW vista de +Z
       indices.push(a, c, b, b, c, d);
-      // Costas (vértices deslocados em +verticesPorFace, ordem invertida)
+      // Costas — winding invertido pra normais corretas
       const A = a + verticesPorFace;
       const B = b + verticesPorFace;
       const C = c + verticesPorFace;
@@ -218,42 +225,28 @@ export function construirMesh3D(
 
   geometry.userData["depthForge"] = {
     profundidades: profundidadesPorVertice,
-    alfa: alfaPorVertice,
+    fatores: fatoresPorVertice,
     intensidade: intensidadeInicial,
     verticesPorFace,
     fatorCostas: FATOR_COSTAS,
-    alfaLimite: ALFA_LIMITE,
+    baseVolume: BASE_VOLUME,
   };
 
-  // ─── 3) Texturas ───────────────────────────────────────────────────
+  // ─── Material ────────────────────────────────────────────────────
   const texture = new THREE.CanvasTexture(texturaBitmap as any);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
   texture.needsUpdate = true;
 
-  const roughnessCanvas = document.createElement("canvas");
-  roughnessCanvas.width = depthWidth;
-  roughnessCanvas.height = depthHeight;
-  const rCtx = roughnessCanvas.getContext("2d")!;
-  const rImgData = rCtx.createImageData(depthWidth, depthHeight);
-  for (let i = 0; i < depthNorm.length; i++) {
-    const opaco = alphaDepth[i] > ALFA_LIMITE;
-    const v = opaco ? Math.floor((1 - depthNorm[i]) * 180 + 40) : 220;
-    rImgData.data[i * 4] = v;
-    rImgData.data[i * 4 + 1] = v;
-    rImgData.data[i * 4 + 2] = v;
-    rImgData.data[i * 4 + 3] = 255;
-  }
-  rCtx.putImageData(rImgData, 0, 0);
-  const roughnessTexture = new THREE.CanvasTexture(roughnessCanvas);
-
+  // alphaTest puro (sem transparent: true) → cutout duro, sem
+  // problemas de ordem de render que causavam a "casca fantasma".
   const material = new THREE.MeshStandardMaterial({
     map: texture,
-    roughnessMap: roughnessTexture,
-    roughness: 0.75,
+    alphaTest: 0.5,
+    transparent: false,
+    roughness: 0.7,
     metalness: 0.05,
     side: THREE.DoubleSide,
-    transparent: true,
-    alphaTest: 0.5,
   });
 
   return new THREE.Mesh(geometry, material);
@@ -261,27 +254,26 @@ export function construirMesh3D(
 
 /**
  * Reaplica a intensidade do relevo num mesh já gerado, sem reprocessar a IA.
- * Atualiza tanto a face frontal quanto as costas espelhadas.
  */
 export function aplicarIntensidade(mesh: THREE.Mesh, intensidade: number): void {
   const geometry = mesh.geometry as THREE.BufferGeometry;
   const data = geometry.userData["depthForge"] as
     | {
         profundidades: Float32Array;
-        alfa: Uint8Array;
+        fatores: Float32Array;
         intensidade: number;
         verticesPorFace: number;
         fatorCostas: number;
-        alfaLimite: number;
+        baseVolume: number;
       }
     | undefined;
   if (!data) return;
 
   const posicoes = geometry.attributes.position as THREE.BufferAttribute;
-  const { profundidades, alfa, verticesPorFace, fatorCostas, alfaLimite } = data;
+  const { profundidades, fatores, verticesPorFace, fatorCostas, baseVolume } = data;
 
   for (let i = 0; i < verticesPorFace; i++) {
-    const z = alfa[i] > alfaLimite ? profundidades[i] * intensidade : 0;
+    const z = fatores[i] * (baseVolume + profundidades[i] * intensidade);
     posicoes.setZ(i, z);
     posicoes.setZ(verticesPorFace + i, -z * fatorCostas);
   }

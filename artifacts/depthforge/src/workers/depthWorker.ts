@@ -24,7 +24,16 @@ self.onmessage = async (e: MessageEvent) => {
     const result: any = await estimator(url);
     URL.revokeObjectURL(url);
 
-    const depthBuf = result.depth.data.buffer;
+    // result.depth.data é um Uint8Array (valores 0-255). Convertemos para
+    // Float32Array normalizado (0-1) antes de enviar, senão o ArrayBuffer
+    // seria reinterpretado incorretamente no thread principal.
+    const raw: Uint8Array = result.depth.data;
+    const depthFloat = new Float32Array(raw.length);
+    for (let i = 0; i < raw.length; i++) {
+      depthFloat[i] = raw[i] / 255;
+    }
+    const depthBuf = depthFloat.buffer;
+
     (self as any).postMessage(
       { type: "done", depthData: depthBuf, depthWidth: result.depth.width, depthHeight: result.depth.height },
       [depthBuf]

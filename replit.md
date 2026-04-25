@@ -16,6 +16,10 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 - **API codegen**: Orval (from OpenAPI spec)
 - **Build**: esbuild (CJS bundle)
 
+## Artifacts
+
+- **DepthForge** (`artifacts/depthforge`, react-vite, served at `/`) — Browser-based platform that converts photos into interactive textured 3D models. All AI runs locally in the browser via WebAssembly + ONNX (Transformers.js + @imgly/background-removal). Uses Three.js + React Three Fiber for the 3D viewer. NO backend AI calls — frontend-only static app.
+
 ## Key Commands
 
 - `pnpm run typecheck` — full typecheck across all packages

@@ -1,0 +1,555 @@
+Você é um agente full-stack sênior. Crie do zero a plataforma
+"DepthForge" — converte fotos em modelos 3D interativos texturizados
+diretamente no browser do usuário, sem nenhuma API externa, sem chave,
+sem servidor de terceiros, sem custo algum.
+
+══════════════════════════════════════════════════════
+⚠️  REGRA ABSOLUTA
+══════════════════════════════════════════════════════
+
+NENHUMA chamada a API de terceiros em runtime.
+Toda a inteligência artificial roda LOCALMENTE no browser
+do usuário usando WebAssembly + ONNX via Transformers.js.
+O backend Node.js existe apenas para servir os arquivos estáticos.
+
+══════════════════════════════════════════════════════
+🧠  COMO O PIPELINE FUNCIONA (entenda antes de codificar)
+══════════════════════════════════════════════════════
+
+Empresas como Luma AI e Meshy usam redes neurais para estimar
+profundidade e reconstruir geometria 3D. Vamos replicar isso
+rodando os modelos direto no browser:
+
+FASE 1 — REMOÇÃO DE FUNDO (canvas + algoritmo local)
+  Usar a biblioteca "background-removal" (@imgly/background-removal)
+  Roda 100% no browser via WebAssembly — sem servidor, sem API.
+  Retorna imagem PNG com fundo transparente (RGBA).
+
+FASE 2 — ESTIMATIVA DE PROFUNDIDADE (IA local via Transformers.js)
+  Modelo: "Xenova/depth-anything-small-hf" (25MB, baixado 1x e cacheado)
+  Roda via @huggingface/transformers no browser (Web Worker)
+  Para cada pixel da imagem gera um valor de profundidade (0.0 → 1.0)
+  Resultado: mapa de profundidade (depth map) em escala de cinza
+
+FASE 3 — CONSTRUÇÃO DO MESH 3D (Three.js puro)
+  Criar um PlaneGeometry com 200×200 segmentos (40.000 vértices)
+  Para cada vértice (x, y), ler o valor de profundidade do depth map
+  Deslocar o vértice no eixo Z pela profundidade: vertex.z = depth * 2.0
+  Resultado: superfície 3D com relevo baseado na profundidade real
+
+FASE 4 — TEXTURIZAÇÃO COM A FOTO ORIGINAL
+  Criar um THREE.CanvasTexture a partir da imagem original do usuário
+  Aplicar como mapa de cor (map) no MeshStandardMaterial do mesh
+  Ajustar UV mapping para que a textura cubra perfeitamente o mesh
+  Adicionar mapa de roughness gerado automaticamente do depth map invertido
+  Resultado: modelo 3D colorido com a aparência real do objeto
+
+FASE 5 — VIEWER INTERATIVO NO SITE
+  Renderizar o mesh no Three.js com iluminação profissional
+  Controles: rotação 360°, zoom, pan (mouse e touch)
+  Auto-rotate suave, desativado ao interagir
+
+══════════════════════════════════════════════════════
+🏗️  STACK TÉCNICA (tudo gratuito, tudo local)
+══════════════════════════════════════════════════════
+
+FRONTEND (toda a IA roda aqui):
+  @huggingface/transformers   ← modelos ONNX no browser (gratuito)
+  @imgly/background-removal   ← remove fundo localmente (gratuito)
+  three                       ← viewer 3D
+  @react-three/fiber
+  @react-three/drei
+  react@18 + typescript
+  tailwindcss@3
+  framer-motion
+  react-dropzone
+  lucide-react
+
+BACKEND (só para servir o app — nada de IA aqui):
+  express@4
+  cors
+  dotenv
+
+INSTALAR:
+  cd client && npm install @huggingface/transformers @imgly/background-removal three @react-three/fiber @react-three/drei react@18 react-dom@18 typescript tailwindcss framer-motion react-dropzone lucide-react
+  cd server && npm install express cors dotenv
+
+══════════════════════════════════════════════════════
+💻  IMPLEMENTAÇÃO — CÓDIGO COMPLETO DOS MÓDULOS CRÍTICOS
+══════════════════════════════════════════════════════
+
+── client/src/workers/depthWorker.ts ──
+  (roda em Web Worker para não travar a UI)
+
+import { pipeline, env } from "@huggingface/transformers";
+
+env.allowLocalModels = false;
+env.useBrowserCache = true; // cacheia o modelo após 1ª descarga
+
+let estimador: any = null;
+
+self.onmessage = async (e) => {
+  const { imageData, width, height } = e.data;
+
+  // Carregar modelo apenas na primeira vez (~25MB, depois usa cache)
+  if (!estimador) {
+    self.postMessage({ tipo: "progresso", msg: "Baixando modelo de IA (só na 1ª vez)...", pct: 5 });
+    estimador = await pipeline(
+      "depth-estimation",
+      "Xenova/depth-anything-small-hf",
+      { device: "wasm" } // roda via WebAssembly, sem GPU necessária
+    );
+  }
+
+  self.postMessage({ tipo: "progresso", msg: "Analisando profundidade da imagem...", pct: 30 });
+
+  // Criar ImageData a partir dos dados recebidos
+  const imgData = new ImageData(new Uint8ClampedArray(imageData), width, height);
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext("2d")!;
+  ctx.putImageData(imgData, 0, 0);
+  const blob = await canvas.convertToBlob({ type: "image/png" });
+  const url = URL.createObjectURL(blob);
+
+  // Estimar profundidade
+  const resultado = await estimador(url);
+  URL.revokeObjectURL(url);
+
+  // resultado.depth.data = Float32Array com valores 0.0 → 1.0
+  // resultado.depth.width e .height = dimensões do depth map
+  self.postMessage({
+    tipo: "concluido",
+    depthData: resultado.depth.data.buffer,
+    depthWidth: resultado.depth.width,
+    depthHeight: resultado.depth.height,
+  }, [resultado.depth.data.buffer]); // transferir buffer sem copiar
+};
+
+── client/src/services/backgroundRemoval.ts ──
+
+import { removeBackground } from "@imgly/background-removal";
+
+export async function removerFundo(
+  file: File,
+  onProgress: (msg: string, pct: number) => void
+): Promise<{ blob: Blob; imageData: ImageData; width: number; height: number }> {
+  onProgress("Removendo fundo automaticamente...", 10);
+
+  const blob = await removeBackground(file, {
+    progress: (key, cur, total) => {
+      const pct = Math.round((cur / total) * 100);
+      onProgress(`Processando: ${key} (${pct}%)`, 10 + pct * 0.1);
+    },
+    model: "small", // modelo leve, rápido
+  });
+
+  // Converter blob para ImageData para enviar ao Web Worker
+  const url = URL.createObjectURL(blob);
+  const img = new Image();
+  await new Promise(r => { img.onload = () => r(); img.src = url; });
+  URL.revokeObjectURL(url);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext("2d")!;
+  ctx.drawImage(img, 0, 0, 512, 512);
+  const imageData = ctx.getImageData(0, 0, 512, 512);
+
+  return { blob, imageData, width: 512, height: 512 };
+}
+
+── client/src/services/meshBuilder.ts ──
+  (constrói o mesh 3D com textura a partir do depth map)
+
+import * as THREE from "three";
+
+export function construirMesh3D(
+  texturaBitmap: ImageBitmap,
+  depthData: Float32Array,
+  depthWidth: number,
+  depthHeight: number
+): THREE.Mesh {
+  const resolucao = 200; // 200×200 vértices = malha densa e suave
+  const geometry = new THREE.PlaneGeometry(3, 3, resolucao, resolucao);
+
+  const posicoes = geometry.attributes.position;
+  const uv = geometry.attributes.uv;
+
+  // Normalizar depth map para 0.0 → 1.0
+  let minD = Infinity, maxD = -Infinity;
+  for (let i = 0; i < depthData.length; i++) {
+    if (depthData[i] < minD) minD = depthData[i];
+    if (depthData[i] > maxD) maxD = depthData[i];
+  }
+  const range = maxD - minD || 1;
+
+  // Deslocar vértices no eixo Z conforme profundidade
+  for (let i = 0; i < posicoes.count; i++) {
+    const u = uv.getX(i); // 0.0 → 1.0
+    const v = uv.getY(i); // 0.0 → 1.0
+
+    const px = Math.floor(u * (depthWidth - 1));
+    const py = Math.floor((1 - v) * (depthHeight - 1));
+    const idx = py * depthWidth + px;
+
+    const profundidade = (depthData[idx] - minD) / range; // normalizado
+    const deslocamento = profundidade * 1.5; // intensidade do relevo
+
+    posicoes.setZ(i, deslocamento);
+  }
+
+  geometry.computeVertexNormals(); // recalcular normais após deslocamento
+  geometry.attributes.position.needsUpdate = true;
+
+  // Aplicar imagem original como textura
+  const texture = new THREE.CanvasTexture(texturaBitmap as any);
+  texture.needsUpdate = true;
+
+  // Gerar roughness map a partir do depth map invertido
+  const roughnessCanvas = document.createElement("canvas");
+  roughnessCanvas.width = depthWidth;
+  roughnessCanvas.height = depthHeight;
+  const rCtx = roughnessCanvas.getContext("2d")!;
+  const rImgData = rCtx.createImageData(depthWidth, depthHeight);
+  for (let i = 0; i < depthData.length; i++) {
+    const v = Math.floor((1 - (depthData[i] - minD) / range) * 180 + 40);
+    rImgData.data[i * 4]     = v;
+    rImgData.data[i * 4 + 1] = v;
+    rImgData.data[i * 4 + 2] = v;
+    rImgData.data[i * 4 + 3] = 255;
+  }
+  rCtx.putImageData(rImgData, 0, 0);
+  const roughnessTexture = new THREE.CanvasTexture(roughnessCanvas);
+
+  const material = new THREE.MeshStandardMaterial({
+    map: texture,
+    roughnessMap: roughnessTexture,
+    roughness: 0.8,
+    metalness: 0.05,
+    side: THREE.DoubleSide, // visível dos dois lados
+  });
+
+  return new THREE.Mesh(geometry, material);
+}
+
+── client/src/components/ModelViewer3D.tsx ──
+
+import { Canvas, useThree } from "@react-three/fiber";
+import { OrbitControls, Environment, ContactShadows } from "@react-three/drei";
+import { motion } from "framer-motion";
+import { useRef, useEffect } from "react";
+import * as THREE from "three";
+
+function MeshScene({ mesh }: { mesh: THREE.Mesh }) {
+  const { scene } = useThree();
+  useEffect(() => {
+    scene.add(mesh);
+    return () => { scene.remove(mesh); };
+  }, [mesh]);
+  return null;
+}
+
+export default function ModelViewer3D({
+  mesh, fullscreen, onToggleFullscreen
+}: {
+  mesh: THREE.Mesh;
+  fullscreen: boolean;
+  onToggleFullscreen: () => void;
+}) {
+  return (
+    
+      
+        {fullscreen ? "⊠ Sair" : "⊞ Tela cheia"}
+      
+
+      
+    
+  );
+}
+
+── client/src/hooks/useConversion.ts ──
+  (orquestra todo o pipeline local)
+
+import { useState, useRef, useCallback } from "react";
+import { removerFundo } from "../services/backgroundRemoval";
+import { construirMesh3D } from "../services/meshBuilder";
+import * as THREE from "three";
+
+type Status = "idle" | "processando" | "concluido" | "erro";
+
+export function useConversion() {
+  const [status, setStatus] = useState("idle");
+  const [progresso, setProgresso] = useState({ msg: "", pct: 0, etapa: 0 });
+  const [mesh, setMesh] = useState(null);
+  const [erro, setErro] = useState(null);
+  const workerRef = useRef(null);
+
+  const converter = useCallback(async (file: File) => {
+    setStatus("processando");
+    setErro(null);
+
+    try {
+      // FASE 1: remover fundo
+      setProgresso({ msg: "Removendo fundo...", pct: 5, etapa: 1 });
+      const { blob, imageData, width, height } = await removerFundo(
+        file,
+        (msg, pct) => setProgresso({ msg, pct, etapa: 1 })
+      );
+
+      // Criar ImageBitmap da imagem sem fundo (para textura)
+      const texturaBitmap = await createImageBitmap(blob);
+
+      // FASE 2: estimativa de profundidade via Web Worker
+      setProgresso({ msg: "Iniciando análise 3D...", pct: 20, etapa: 2 });
+
+      const depthResult = await new Promise<{
+        depthData: Float32Array;
+        depthWidth: number;
+        depthHeight: number;
+      }>((resolve, reject) => {
+        if (!workerRef.current) {
+          workerRef.current = new Worker(
+            new URL("../workers/depthWorker.ts", import.meta.url),
+            { type: "module" }
+          );
+        }
+        workerRef.current.onmessage = (e) => {
+          const { tipo, msg, pct, depthData, depthWidth, depthHeight } = e.data;
+          if (tipo === "progresso") {
+            setProgresso({ msg, pct: 20 + pct * 0.5, etapa: 2 });
+          } else if (tipo === "concluido") {
+            resolve({
+              depthData: new Float32Array(depthData),
+              depthWidth,
+              depthHeight,
+            });
+          }
+        };
+        workerRef.current.onerror = (e) => reject(new Error(e.message));
+        workerRef.current.postMessage(
+          { imageData: imageData.data.buffer, width, height },
+          [imageData.data.buffer]
+        );
+      });
+
+      // FASE 3 + 4: construir mesh com textura
+      setProgresso({ msg: "Construindo geometria 3D...", pct: 75, etapa: 3 });
+      const meshGerado = construirMesh3D(
+        texturaBitmap,
+        depthResult.depthData,
+        depthResult.depthWidth,
+        depthResult.depthHeight
+      );
+
+      setProgresso({ msg: "Aplicando texturas e iluminação...", pct: 90, etapa: 4 });
+      await new Promise(r => setTimeout(r, 300)); // micro pausa visual
+
+      setMesh(meshGerado);
+      setProgresso({ msg: "Modelo pronto!", pct: 100, etapa: 4 });
+      setStatus("concluido");
+
+    } catch (err: any) {
+      setErro(err.message || "Erro desconhecido no processamento.");
+      setStatus("erro");
+    }
+  }, []);
+
+  const resetar = useCallback(() => {
+    setStatus("idle");
+    setMesh(null);
+    setErro(null);
+    setProgresso({ msg: "", pct: 0, etapa: 0 });
+  }, []);
+
+  return { status, progresso, mesh, erro, converter, resetar };
+}
+
+══════════════════════════════════════════════════════
+🎨  DESIGN VISUAL OBRIGATÓRIO
+══════════════════════════════════════════════════════
+
+TEMA: Dark premium — fundo #0A0A0F, acentos roxo #7C3AED + ciano #06B6D4.
+
+Google Fonts no index.html:
+  "Space Grotesk" (títulos, peso 600-700)
+  "Inter" (corpo, peso 400-500)
+
+Tailwind config — adicionar no tailwind.config.js:
+  colors: { accent: "#7C3AED", cyan: "#06B6D4" }
+  fontFamily: { display: ["Space Grotesk"], body: ["Inter"] }
+
+Classes CSS customizadas no index.css:
+  .card-glass {
+    background: rgba(22,22,31,0.85);
+    backdrop-filter: blur(20px);
+    border: 1px solid rgba(124,58,237,0.2);
+    border-radius: 16px;
+  }
+  .btn-primary {
+    background: linear-gradient(135deg, #7C3AED, #06B6D4);
+    transition: all 0.3s cubic-bezier(0.4,0,0.2,1);
+  }
+  .btn-primary:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 8px 25px rgba(124,58,237,0.4);
+  }
+  @keyframes shimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+  }
+  .skeleton {
+    background: linear-gradient(90deg,#16161F 25%,#1E1E2E 50%,#16161F 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.5s infinite;
+  }
+
+══════════════════════════════════════════════════════
+🚨  TODOS OS ERROS TRATADOS
+══════════════════════════════════════════════════════
+
+ERRO 1 — Modelo IA não carrega (sem internet na 1ª vez):
+  → "É necessária conexão de internet para baixar o modelo de IA
+     pela primeira vez (~25MB). Após isso, funciona offline."
+
+ERRO 2 — Browser não suporta WebAssembly:
+  → Detectar: typeof WebAssembly === "undefined"
+  → "Seu browser não suporta processamento local de IA.
+     Use Chrome 90+ ou Firefox 90+."
+
+ERRO 3 — Web Worker não suportado:
+  → Detectar: typeof Worker === "undefined"
+  → Fallback: rodar o pipeline na thread principal com warning de lentidão
+
+ERRO 4 — Imagem inválida:
+  → Validar antes de processar:
+     - Tamanho mínimo: 200×200px
+     - Tamanho máximo: 10MB
+     - Formatos: JPG, PNG, WEBP únicamente
+     - Se inválida: mensagem específica antes de qualquer processamento
+
+ERRO 5 — Memória insuficiente (mobile com RAM limitada):
+  → Capturar erro "Out of memory" no worker
+  → Tentar novamente com resolução reduzida (100×100 vértices)
+
+ERRO 6 — WebGL não suportado:
+  → Antes de montar o Canvas: const gl = c.getContext("webgl2") || c.getContext("webgl")
+  → Se null: "Seu dispositivo não suporta renderização 3D.
+     Tente no Chrome em um computador."
+
+ERRO 7 — Remoção de fundo falha:
+  → Se @imgly/background-removal lançar erro: usar imagem original sem remoção
+  → Informar: "Fundo não removido — modelo gerado com imagem completa"
+
+ERRO 8 — Timeout no depth estimation (>2 min):
+  → Cancelar worker: workerRef.current?.terminate()
+  → "A análise demorou muito. Tente com uma imagem menor ou mais simples."
+
+══════════════════════════════════════════════════════
+📄  ESTRUTURA DE ARQUIVOS
+══════════════════════════════════════════════════════
+
+/
+├── .env
+├── server/
+│   └── index.js           (Express servindo arquivos estáticos)
+└── client/
+    ├── index.html          (Google Fonts + Vite entry)
+    ├── tailwind.config.js
+    ├── src/
+    │   ├── App.tsx
+    │   ├── index.css
+    │   ├── pages/
+    │   │   └── Home.tsx
+    │   ├── components/
+    │   │   ├── Navbar.tsx
+    │   │   ├── HeroSection.tsx      (headline + partículas animadas)
+    │   │   ├── UploadZone.tsx       (drag-and-drop + validação + preview)
+    │   │   ├── ProcessingPipeline.tsx (4 etapas com progresso real)
+    │   │   ├── ModelViewer3D.tsx    (Three.js viewer DENTRO DO SITE)
+    │   │   ├── DownloadButton.tsx   (exportar mesh como .glb)
+    │   │   └── HistoryGrid.tsx      (localStorage, últimas 8)
+    │   ├── hooks/
+    │   │   └── useConversion.ts     (orquestra todo o pipeline)
+    │   ├── services/
+    │   │   ├── backgroundRemoval.ts
+    │   │   └── meshBuilder.ts
+    │   └── workers/
+    │       └── depthWorker.ts       (Web Worker — IA roda aqui)
+
+══════════════════════════════════════════════════════
+📦  DOWNLOAD DO MODELO COMO .GLB
+══════════════════════════════════════════════════════
+
+// DownloadButton.tsx — exportar o mesh gerado como arquivo .glb
+import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter";
+
+async function downloadGLB(mesh: THREE.Mesh) {
+  const exporter = new GLTFExporter();
+  const gltf = await new Promise((resolve) => {
+    exporter.parse(mesh, (result) => resolve(result as ArrayBuffer), () => {}, { binary: true });
+  });
+  const blob = new Blob([gltf], { type: "model/gltf-binary" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `depthforge-${Date.now()}.glb`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+══════════════════════════════════════════════════════
+✅  CHECKLIST FINAL DE ENTREGA
+══════════════════════════════════════════════════════
+
+□ npm run dev sobe frontend e backend sem erros
+□ Nenhuma chamada a API externa em runtime — 100% local
+□ Upload drag-and-drop funciona com preview da imagem
+□ Validação rejeita arquivos inválidos com mensagem clara
+□ Pipeline mostra 4 etapas animadas com progresso real
+□ Modelo 3D aparece DENTRO DO SITE após processamento
+□ Viewer ocupa no mínimo 70vh com fundo escuro premium
+□ Auto-rotate ativo ao carregar, para ao interagir
+□ Rotação com mouse e touch (1 dedo) funcionando
+□ Zoom com scroll e pinch funcionando
+□ Botão tela cheia expande o viewer
+□ Download do .glb gerado funciona
+□ Histórico salva as últimas 8 conversões no localStorage
+□ Todos os 8 cenários de erro têm tratamento e mensagem em PT-BR
+□ Nenhum erro ou warning no console
+□ Responsivo: mobile 375px e desktop 1440px
+□ Dark theme consistente em todos os componentes
+
+══════════════════════════════════════════════════════
+🚀  ORDEM DE IMPLEMENTAÇÃO
+══════════════════════════════════════════════════════
+
+  1. Criar estrutura de pastas + instalar dependências
+  2. Configurar Vite + React + TypeScript + Tailwind
+  3. Implementar depthWorker.ts (Web Worker de IA)
+  4. Implementar backgroundRemoval.ts
+  5. Implementar meshBuilder.ts (geometria + textura + roughness)
+  6. Implementar useConversion.ts (orquestração)
+  7. Implementar ModelViewer3D.tsx com Three.js completo
+  8. Implementar UploadZone.tsx com validação e preview
+  9. Implementar ProcessingPipeline.tsx com as 4 etapas
+  10. Implementar DownloadButton.tsx com GLTFExporter
+  11. Montar Home.tsx integrando tudo
+  12. Implementar HistoryGrid.tsx com localStorage
+  13. Aplicar design: dark theme, glassmorphism, animações
+  14. Configurar vite.config.ts (worker support: { format: "es" })
+  15. Testar fluxo completo e corrigir todos os erros
+
+CONFIGURAÇÃO CRÍTICA do vite.config.ts para Web Workers:
+  export default defineConfig({
+    worker: { format: "es" },
+    optimizeDeps: {
+      exclude: ["@huggingface/transformers", "@imgly/background-removal"]
+    },
+    build: {
+      target: "esnext"
+    }
+  });
+
+Avance entre etapas automaticamente sem pedir confirmação.
+Corrija erros antes de avançar para a próxima etapa.

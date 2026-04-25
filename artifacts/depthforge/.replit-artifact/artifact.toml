@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "DepthForge"
+version = "1.0.0"
+id = "artifacts/depthforge"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 25293
+
+[services.development]
+run = "pnpm --filter @workspace/depthforge run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/depthforge", "run", "build" ]
+publicDir = "artifacts/depthforge/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "25293"
+BASE_PATH = "/"

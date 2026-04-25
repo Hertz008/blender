@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { Maximize2, Minimize2, Mountain, RotateCcw } from "lucide-react";
 import { aplicarIntensidade, INTENSIDADE_PADRAO } from "@/services/meshBuilder";
 
-function MeshScene({ mesh }: { mesh: THREE.Mesh }) {
+function MeshScene({ mesh }: { mesh: THREE.Object3D }) {
   const { scene } = useThree();
   useEffect(() => {
     scene.add(mesh);
@@ -15,15 +15,23 @@ function MeshScene({ mesh }: { mesh: THREE.Mesh }) {
 }
 
 interface ModelViewer3DProps {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
+}
+
+function ehMeshDepthForge(obj: THREE.Object3D): obj is THREE.Mesh {
+  return (obj as THREE.Mesh).isMesh === true &&
+    !!((obj as THREE.Mesh).geometry as THREE.BufferGeometry)?.userData?.["depthForge"];
 }
 
 export function ModelViewer3D({ mesh }: ModelViewer3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [autoRotate, setAutoRotate] = useState(true);
+  const ehOnline = mesh.userData?.["depthForgeOnline"] === true;
+  const meshRelevo = ehMeshDepthForge(mesh) ? (mesh as THREE.Mesh) : null;
   const [intensidade, setIntensidade] = useState<number>(() => {
-    const data = (mesh.geometry as THREE.BufferGeometry).userData?.["depthForge"] as
+    if (!meshRelevo) return INTENSIDADE_PADRAO;
+    const data = (meshRelevo.geometry as THREE.BufferGeometry).userData?.["depthForge"] as
       | { intensidade: number }
       | undefined;
     return data?.intensidade ?? INTENSIDADE_PADRAO;
@@ -49,21 +57,24 @@ export function ModelViewer3D({ mesh }: ModelViewer3DProps) {
 
   // Sincroniza o estado da intensidade quando o mesh muda (nova conversão)
   useEffect(() => {
-    const data = (mesh.geometry as THREE.BufferGeometry).userData?.["depthForge"] as
+    if (!meshRelevo) return;
+    const data = (meshRelevo.geometry as THREE.BufferGeometry).userData?.["depthForge"] as
       | { intensidade: number }
       | undefined;
     setIntensidade(data?.intensidade ?? INTENSIDADE_PADRAO);
-  }, [mesh]);
+  }, [mesh, meshRelevo]);
 
   const handleIntensityChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!meshRelevo) return;
     const value = parseFloat(e.target.value);
     setIntensidade(value);
-    aplicarIntensidade(mesh, value);
+    aplicarIntensidade(meshRelevo, value);
   };
 
   const resetIntensity = () => {
+    if (!meshRelevo) return;
     setIntensidade(INTENSIDADE_PADRAO);
-    aplicarIntensidade(mesh, INTENSIDADE_PADRAO);
+    aplicarIntensidade(meshRelevo, INTENSIDADE_PADRAO);
   };
 
   return (
@@ -77,38 +88,47 @@ export function ModelViewer3D({ mesh }: ModelViewer3DProps) {
       </button>
 
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 w-[min(420px,calc(100%-2rem))]">
-        <div className="card-glass px-4 py-3 flex items-center gap-3">
-          <div className="flex items-center gap-2 text-muted-foreground shrink-0">
-            <Mountain size={16} className="text-primary" />
-            <span className="text-xs font-medium uppercase tracking-wider hidden sm:inline">
-              Relevo
+        {meshRelevo ? (
+          <div className="card-glass px-4 py-3 flex items-center gap-3">
+            <div className="flex items-center gap-2 text-muted-foreground shrink-0">
+              <Mountain size={16} className="text-primary" />
+              <span className="text-xs font-medium uppercase tracking-wider hidden sm:inline">
+                Relevo
+              </span>
+            </div>
+
+            <input
+              type="range"
+              min={0}
+              max={3}
+              step={0.05}
+              value={intensidade}
+              onChange={handleIntensityChange}
+              className="depth-slider flex-1"
+              aria-label="Intensidade do relevo"
+            />
+
+            <span className="text-xs font-mono text-foreground w-10 text-right tabular-nums">
+              {intensidade.toFixed(2)}x
+            </span>
+
+            <button
+              onClick={resetIntensity}
+              className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors shrink-0"
+              title="Restaurar relevo padrão"
+              aria-label="Restaurar relevo padrão"
+            >
+              <RotateCcw size={14} />
+            </button>
+          </div>
+        ) : ehOnline ? (
+          <div className="card-glass px-4 py-2 flex items-center justify-center gap-2">
+            <span className="inline-block w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+            <span className="text-xs font-medium text-cyan-300 uppercase tracking-wider">
+              Modelo 3D real • IA Hunyuan3D-2
             </span>
           </div>
-
-          <input
-            type="range"
-            min={0}
-            max={3}
-            step={0.05}
-            value={intensidade}
-            onChange={handleIntensityChange}
-            className="depth-slider flex-1"
-            aria-label="Intensidade do relevo"
-          />
-
-          <span className="text-xs font-mono text-foreground w-10 text-right tabular-nums">
-            {intensidade.toFixed(2)}x
-          </span>
-
-          <button
-            onClick={resetIntensity}
-            className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors shrink-0"
-            title="Restaurar relevo padrão"
-            aria-label="Restaurar relevo padrão"
-          >
-            <RotateCcw size={14} />
-          </button>
-        </div>
+        ) : null}
       </div>
 
       <Canvas camera={{ position: [0, 0, 4], fov: 45 }} gl={{ preserveDrawingBuffer: true }}>

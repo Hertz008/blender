@@ -22,7 +22,9 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 
 ## Artifacts
 
-- **DepthForge** (`artifacts/depthforge`, react-vite, served at `/`) — Browser-based platform that converts photos into interactive textured 3D models. All AI runs locally in the browser via WebAssembly + ONNX (Transformers.js + @imgly/background-removal). Uses Three.js + React Three Fiber for the 3D viewer. NO backend AI calls — frontend-only static app.
+- **DepthForge** (`artifacts/depthforge`, react-vite, served at `/`) — Browser-based platform that converts photos into interactive textured 3D models. NO backend AI calls — frontend-only static app. Two modes:
+  - **Modo Rápido (offline, default)**: Local depth-relief pipeline. Background removal (@imgly/background-removal) → Depth-Anything-v2-small via Transformers.js WASM Web Worker → custom mesh builder produces a textured PlaneGeometry with alphaTest cutout and per-vertex Z displacement. Adjustable depth intensity slider (0-3x).
+  - **Modo IA Real (online)**: Calls Tencent's Hunyuan3D-2 Hugging Face Space via `@gradio/client` (`/generation_all` endpoint) → returns a textured `.glb` mesh loaded with `GLTFLoader`. Free, no API key, but depends on HF Space availability (may queue or 503 under load — falls back to local mode automatically).
 
 ## Key Commands
 

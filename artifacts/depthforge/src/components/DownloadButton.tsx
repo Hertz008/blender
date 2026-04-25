@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 
 interface DownloadButtonProps {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
 }
 
 export function DownloadButton({ mesh }: DownloadButtonProps) {

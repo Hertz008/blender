@@ -8,10 +8,10 @@ import { ModelViewer3D } from "@/components/ModelViewer3D";
 import { DownloadButton } from "@/components/DownloadButton";
 import { HistoryGrid } from "@/components/HistoryGrid";
 import { useConversion } from "@/hooks/useConversion";
-import { AlertCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, RotateCcw, Sparkles, Zap } from "lucide-react";
 
 export default function Home() {
-  const { status, progresso, mesh, erro, converter, resetar } = useConversion();
+  const { status, progresso, mesh, erro, converter, resetar, modo, setModo } = useConversion();
   const [webGlSupported, setWebGlSupported] = useState(true);
 
   useEffect(() => {
@@ -45,7 +45,48 @@ export default function Home() {
         <div className="w-full min-h-[400px] flex flex-col items-center justify-center mb-16 relative">
           <AnimatePresence mode="wait">
             {status === "idle" && (
-              <UploadZone key="upload" onFileSelect={converter} />
+              <motion.div
+                key="upload"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                className="w-full flex flex-col items-center gap-6"
+              >
+                <div className="card-glass p-1.5 inline-flex items-center gap-1 rounded-full">
+                  <button
+                    onClick={() => setModo("local")}
+                    className={`flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-all ${
+                      modo === "local"
+                        ? "bg-primary text-primary-foreground shadow-lg shadow-primary/30"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                    aria-pressed={modo === "local"}
+                  >
+                    <Zap size={16} />
+                    Modo Rápido (offline)
+                  </button>
+                  <button
+                    onClick={() => setModo("online")}
+                    className={`flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-all ${
+                      modo === "online"
+                        ? "bg-cyan-500 text-white shadow-lg shadow-cyan-500/30"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                    aria-pressed={modo === "online"}
+                  >
+                    <Sparkles size={16} />
+                    Modo IA Real (online)
+                  </button>
+                </div>
+
+                <p className="text-xs text-muted-foreground max-w-md text-center -mt-2">
+                  {modo === "local"
+                    ? "Relevo 3D instantâneo no seu navegador. Privado e sempre disponível."
+                    : "Reconstrução 3D real com IA Hunyuan3D-2 (Tencent). Gratuito, mas pode demorar 1-3 min e depende do servidor da Hugging Face."}
+                </p>
+
+                <UploadZone onFileSelect={converter} />
+              </motion.div>
             )}
 
             {status === "processando" && (

@@ -1,9 +1,11 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { removerFundo } from "../services/backgroundRemoval";
 import { construirMesh3D } from "../services/meshBuilder";
+import { gerarModelo3DOnline } from "../services/image3DOnline";
 import * as THREE from "three";
 
 export type Status = "idle" | "processando" | "concluido" | "erro";
+export type ModoConversao = "local" | "online";
 
 export interface ConversionHistoryItem {
   id: string;
@@ -14,8 +16,9 @@ export interface ConversionHistoryItem {
 export function useConversion() {
   const [status, setStatus] = useState<Status>("idle");
   const [progresso, setProgresso] = useState({ msg: "", pct: 0, etapa: 0 });
-  const [mesh, setMesh] = useState<THREE.Mesh | null>(null);
+  const [mesh, setMesh] = useState<THREE.Object3D | null>(null);
   const [erro, setErro] = useState<string | null>(null);
+  const [modo, setModo] = useState<ModoConversao>("local");
   const workerRef = useRef<Worker | null>(null);
 
   // Expose detection helpers
@@ -98,14 +101,41 @@ export function useConversion() {
       return;
     }
 
+    const tempoLimite = modo === "online" ? 360000 : 120000; // online pode demorar mais
     const timeoutId = setTimeout(() => {
       workerRef.current?.terminate();
       workerRef.current = null;
-      setErro("A análise demorou muito. Tente com uma imagem menor ou mais simples.");
+      setErro(
+        modo === "online"
+          ? "O serviço de IA online está demorando demais. Tente novamente ou volte pro modo local."
+          : "A análise demorou muito. Tente com uma imagem menor ou mais simples."
+      );
       setStatus("erro");
-    }, 120000); // 2 minutes
+    }, tempoLimite);
 
     try {
+      // ─── MODO ONLINE: reconstrução 3D real via Hunyuan3D-2 ───
+      if (modo === "online") {
+        try {
+          const objeto = await gerarModelo3DOnline(file, ({ msg, pct }) =>
+            setProgresso({ msg, pct, etapa: 2 })
+          );
+          setMesh(objeto);
+          setProgresso({ msg: "Modelo 3D pronto!", pct: 100, etapa: 4 });
+          setStatus("concluido");
+          saveToHistory(file);
+          clearTimeout(timeoutId);
+          return;
+        } catch (errOnline: any) {
+          // Fallback automático pro modo local se o serviço falhar
+          setProgresso({
+            msg: "Serviço online indisponível, voltando pro modo local...",
+            pct: 5,
+            etapa: 1,
+          });
+        }
+      }
+
       // FASE 1: remover fundo
       setProgresso({ msg: "Removendo fundo...", pct: 5, etapa: 1 });
       const { blob, imageData, width, height } = await removerFundo(
@@ -163,7 +193,7 @@ export function useConversion() {
 
       // FASE 3 + 4: construir mesh com textura
       setProgresso({ msg: "Construindo geometria 3D...", pct: 75, etapa: 3 });
-      const meshGerado = construirMesh3D(
+      const meshGerado: THREE.Object3D = construirMesh3D(
         texturaBitmap,
         depthResult.depthData,
         depthResult.depthWidth,
@@ -185,7 +215,7 @@ export function useConversion() {
     } finally {
       clearTimeout(timeoutId);
     }
-  }, []);
+  }, [modo]);
 
   const resetar = useCallback(() => {
     setStatus("idle");
@@ -194,5 +224,5 @@ export function useConversion() {
     setProgresso({ msg: "", pct: 0, etapa: 0 });
   }, []);
 
-  return { status, progresso, mesh, erro, converter, resetar };
+  return { status, progresso, mesh, erro, converter, resetar, modo, setModo };
 }
